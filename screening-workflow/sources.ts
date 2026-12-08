@@ -21,7 +21,7 @@ import {
   ok,
   type Runtime,
 } from '@chainlink/cre-sdk'
-import { decodeFunctionResult, encodeFunctionData, parseAbi, zeroAddress } from 'viem'
+import { decodeFunctionResult, encodeFunctionData, parseAbi, toBytes, zeroAddress } from 'viem'
 import type { Address, Hex } from 'viem'
 import { flagsFor, hashList, type ListSnapshot, normaliseList } from './screening'
 
@@ -120,4 +120,75 @@ export const readSanctionsOracle = (
     }
   }
   return out
+}
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+/** Pure-ES base64 encoder so this module stays compatible with `lib: ["ESNext"], types: []` and CRE WASM. */
+const bytesToBase64 = (bytes: Uint8Array): string => {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0
+    const n = (a << 16) | (b << 8) | c
+    out += BASE64_ALPHABET[(n >>> 18) & 63]! + BASE64_ALPHABET[(n >>> 12) & 63]!
+    out += i + 1 < bytes.length ? BASE64_ALPHABET[(n >>> 6) & 63]! : '='
+    out += i + 2 < bytes.length ? BASE64_ALPHABET[n & 63]! : '='
+  }
+  return out
+}
+
+const EAGLE_VIRTUAL_BATCH_URL = 'https://eaglevirtual.com/v1/check/batch'
+
+/**
+ * Optional deterministic DON-mode HTTP batch check against Eagle Virtual OpenAPI 2.0.0
+ * (`only: "sanctions"`, 10 official government sanctions lists; up to 500 addresses per call).
+ * Returns a JSON string of `(boolean | null)[]` with volatile `checked_at` timestamps stripped
+ * so `consensusIdenticalAggregation` matches across nodes.
+ */
+export const fetchEagleVirtualSanctions = (
+  sendRequester: HTTPSendRequester,
+  addressesCsv: string,
+): string => {
+  const addresses = addressesCsv.split(',').filter(Boolean)
+  if (addresses.length === 0) return '[]'
+  const resp = sendRequester
+    .sendRequest({
+      url: EAGLE_VIRTUAL_BATCH_URL,
+      method: 'POST',
+      headers: { ...HEADERS, 'Content-Type': 'application/json' },
+      body: bytesToBase64(toBytes(JSON.stringify({ addresses, only: 'sanctions' }))),
+    })
+    .result()
+  if (!ok(resp)) {
+    throw new Error(`eagle-virtual HTTP ${resp.statusCode}`)
+  }
+  const payload = json(resp)
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('eagle-virtual: unexpected response shape')
+  }
+  const doc = payload as Record<string, unknown>
+  const results = Array.isArray(doc.results) ? doc.results : null
+  if (!results || results.length !== addresses.length) {
+    throw new Error('eagle-virtual: invalid or mismatched result length')
+  }
+  const meta = doc.sanctions_meta
+  if (
+    meta !== undefined &&
+    (!meta || typeof meta !== 'object' || (meta as Record<string, unknown>).complete !== true)
+  ) {
+    return JSON.stringify(addresses.map(() => null))
+  }
+  const flags: (boolean | null)[] = results.map((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null
+    const s = (row as Record<string, unknown>).sanctions
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return null
+    const { complete, status } = s as Record<string, unknown>
+    if (complete !== true) return null
+    if (status === 'SANCTIONED') return true
+    if (status === 'NONE' || status === 'UNSANCTIONED') return false
+    return null
+  })
+  return JSON.stringify(flags)
 }

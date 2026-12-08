@@ -55,7 +55,7 @@ export const configSchema = z.object({
     enabled: z.boolean().default(true),
     required: z.boolean().default(true), // CLEAR needs a "not sanctioned" answer from the oracle too
     chainSelectorName: z.string().default('ethereum-mainnet'),
-    address: hexAddress.default('0x40C57923924B5c5c5455c48D93317139ADDaC8fb'), // Chainalysis SanctionsList
+    address: hexAddress.default('0x40C57923924B5c5c5455c48D93317139ADDaC8fb'), // Note: Chainalysis stopped updating this contract in March 2026
     multicall3: hexAddress.default('0xcA11bde05977b3631167028862bE2a173976CA11'),
   }),
   schedule: z.string().default('0 0 */6 * * *'), // every 6 hours (6-field cron, seconds first)
